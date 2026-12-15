@@ -1,0 +1,118 @@
+name: APK Olustur
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Lint kapatma betigini hazirla (Android lint cokmesi icin)
+        run: |
+          cat > /tmp/nolint.py <<'PYEOF'
+          import os, re
+          d = 'build_app/android/app'
+          for f in ('build.gradle.kts', 'build.gradle'):
+              p = os.path.join(d, f)
+              if not os.path.exists(p):
+                  continue
+              s = open(p, encoding='utf-8').read()
+              if 'checkReleaseBuilds' in s:
+                  continue
+              kts = f.endswith('.kts')
+              add = ('    lint {\n        checkReleaseBuilds = false\n        abortOnError = false\n    }\n' if kts
+                     else '    lint {\n        checkReleaseBuilds false\n        abortOnError false\n    }\n')
+              s2, n = re.subn(r'(?m)^(android\s*\{[ \t]*\n)', lambda m: m.group(1) + add, s, count=1)
+              if n == 0:
+                  raise SystemExit('android blogu bulunamadi: ' + p)
+              open(p, 'w', encoding='utf-8').write(s2)
+              print('lint kapatildi:', p)
+          PYEOF
+      - name: Sabit imza anahtarini yerlestir (guncellemede veri silinmesin)
+        run: |
+          mkdir -p ~/.android
+          cp signing/debug.keystore ~/.android/debug.keystore
+      - name: 1) TAM surum (bildirim, parmak izi, konum, dosya, YAZDIRMA)
+        id: full
+        continue-on-error: true
+        run: |
+          rm -rf build_app
+          flutter create --platforms=android --org com.benim --project-name dosya_programi build_app
+          cp pubspec_full.yaml build_app/pubspec.yaml
+          rm -rf build_app/lib build_app/assets
+          cp -r lib build_app/lib
+          cp native_full/native.dart build_app/lib/native.dart
+          cp -r assets build_app/assets
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp android_icons/mipmap-$d/ic_launcher.png build_app/android/app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+          rm -rf build_app/android/app/src/main/res/mipmap-anydpi-v26
+          sed -i 's/android:label="[^"]*"/android:label="İş Takip"/' build_app/android/app/src/main/AndroidManifest.xml
+          python3 tools/patch_android.py build_app
+          python3 /tmp/nolint.py
+          cd build_app
+          flutter pub get
+          flutter build apk --release
+      - name: 2) TAM surum, yazdirmasiz (1 derlenmezse)
+        id: full2
+        if: steps.full.outcome != 'success'
+        continue-on-error: true
+        run: |
+          rm -rf build_app
+          flutter create --platforms=android --org com.benim --project-name dosya_programi build_app
+          cp pubspec_full2.yaml build_app/pubspec.yaml
+          rm -rf build_app/lib build_app/assets
+          cp -r lib build_app/lib
+          cp native_full2/native.dart build_app/lib/native.dart
+          cp -r assets build_app/assets
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp android_icons/mipmap-$d/ic_launcher.png build_app/android/app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+          rm -rf build_app/android/app/src/main/res/mipmap-anydpi-v26
+          sed -i 's/android:label="[^"]*"/android:label="İş Takip"/' build_app/android/app/src/main/AndroidManifest.xml
+          python3 tools/patch_android.py build_app
+          python3 /tmp/nolint.py
+          cd build_app
+          flutter pub get
+          flutter build apk --release
+      - name: 3) TEMEL surum (ikisi de derlenmezse)
+        if: steps.full.outcome != 'success' && steps.full2.outcome != 'success'
+        run: |
+          rm -rf build_app
+          flutter create --platforms=android --org com.benim --project-name dosya_programi build_app
+          cp pubspec.yaml build_app/pubspec.yaml
+          rm -rf build_app/lib build_app/assets
+          cp -r lib build_app/lib
+          cp -r assets build_app/assets
+          for d in mdpi hdpi xhdpi xxhdpi xxxhdpi; do
+            cp android_icons/mipmap-$d/ic_launcher.png build_app/android/app/src/main/res/mipmap-$d/ic_launcher.png
+          done
+          rm -rf build_app/android/app/src/main/res/mipmap-anydpi-v26
+          sed -i 's/android:label="[^"]*"/android:label="İş Takip"/' build_app/android/app/src/main/AndroidManifest.xml
+          python3 /tmp/nolint.py
+          cd build_app
+          flutter pub get
+          flutter build apk --release
+      - name: APK'yi hazirla
+        run: |
+          mkdir -p cikti
+          cp build_app/build/app/outputs/flutter-apk/app-release.apk cikti/app-release.apk
+          if [ "${{ steps.full.outcome }}" = "success" ]; then
+            echo "### TAM surum derlendi (bildirim, parmak izi, konum, dosyadan yukleme ve YAZDIRMA var)" >> $GITHUB_STEP_SUMMARY
+          elif [ "${{ steps.full2.outcome }}" = "success" ]; then
+            echo "### TAM surum derlendi ama YAZDIRMA YOK (yazdirma paketi derlenemedi)" >> $GITHUB_STEP_SUMMARY
+          else
+            echo "### TEMEL surum derlendi (bildirim, parmak izi, konum, dosyadan yukleme ve yazdirma YOK)" >> $GITHUB_STEP_SUMMARY
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dosya-programi-apk
+          path: cikti/app-release.apk
