@@ -1,15 +1,9 @@
-import 'package:flutter/foundation.dart';
-
-// Platform kontrolü için yardımcı fonksiyon
-bool get isDesktop =>
-    !kIsWeb &&
-    (defaultTargetPlatform == TargetPlatform.windows ||
-     defaultTargetPlatform == TargetPlatform.macOS ||
-     defaultTargetPlatform == TargetPlatform.linux);import 'dart:convert';
+import 'dart:convert';
 import 'dart:async' show Timer;
 import 'dart:math' show Random;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
