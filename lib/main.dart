@@ -1,24 +1,22 @@
 import 'dart:convert';
 import 'dart:async' show Timer;
-import 'dart:io' show Directory, File, Platform, ZLibCodec;
 import 'dart:math' show Random;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:image_picker/image_picker.dart';
-import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'native.dart';
+import 'platform.dart';
 
 typedef R = Map<String, String>;
 
 const aylar = ['Tümü', 'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran', 'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık'];
-const navy = Color(0xFF1F2937);
-const amber = Color(0xFFE8A13A);
+const navy = Color(0xFF17181A);
+const amber = Color(0xFFF08A1C);
 const bg = Color(0xFFF4F5F7);
 const line = Color(0xFFE5E7EB);
 const gold = Color(0xFFF59E0B);
@@ -28,9 +26,9 @@ const red = Color(0xFFDC2626);
 const orange = Color(0xFFEA580C);
 const blue = Color(0xFF2563EB);
 const grey = Color(0xFF6B7280);
-const bgDark = Color(0xFF0F172A);
-const cardDark = Color(0xFF1F2937);
-const lineDark = Color(0xFF374151);
+const bgDark = Color(0xFF0C0C0E);
+const cardDark = Color(0xFF1B1B1E);
+const lineDark = Color(0xFF2E2E33);
 bool darkMode = false;
 Color get inkNavy => darkMode ? amber : navy;
 bool isDark(BuildContext c) => Theme.of(c).brightness == Brightness.dark;
@@ -182,7 +180,6 @@ class Store extends ChangeNotifier {
   List<R> bakim = [];
   Map<String, String> telefon = {}, foto = {}, ayar = {}, gKat = {}, mKat = {}, renk = {};
   List<String> gKatList = [], mKatList = [];
-  late File _f;
   Map<String, CStat>? _cs;
   List<CStat>? _top;
   int _topY = -1;
@@ -196,7 +193,7 @@ class Store extends ChangeNotifier {
     if (id.isEmpty) return;
     for (final f in isFoto.where((x) => x['is'] == id).toList()) {
       try {
-        File(fp(f['yol'])).deleteSync();
+        deletePhoto(f['yol']);
       } catch (_) {}
     }
     isFoto.removeWhere((x) => x['is'] == id);
@@ -218,6 +215,17 @@ class Store extends ChangeNotifier {
       if (r['pid'] == pid && r['tarih'] == iso) return r;
     }
     return null;
+  }
+
+  // Karlılığa dahil edilecek gider kalemleri (norm edilmiş adlar). null = hepsi dahil.
+  Set<String>? get karDahil {
+    try {
+      final v = ayar['kar_dahil'];
+      if (v == null || v.isEmpty) return null;
+      return {for (final e in jsonDecode(v) as List) e.toString()};
+    } catch (_) {
+      return null;
+    }
   }
 
   // Her işin gerçek kazancı: iş tutarı - yakıt payı - bakım payı - genel gider payı
@@ -244,10 +252,20 @@ class Store extends ChangeNotifier {
       final k = '${norm(r['makina'] ?? '')}|${t.substring(0, 7)}';
       bak[k] = (bak[k] ?? 0) + toD(r['tutar']);
     }
+    for (final r in giderler) {
+      final km = norm(r['kmak'] ?? '');
+      final t = r['tarih'] ?? '';
+      if (km.isEmpty || yakitOde(r) || t.length < 7) continue;
+      final k = '$km|${t.substring(0, 7)}';
+      bak[k] = (bak[k] ?? 0) + toD(r['tutar']);
+    }
     if (ayar['genel_gider'] != '0') {
+      final dh = karDahil;
       for (final r in giderler) {
         final t = r['tarih'] ?? '';
         if (yakitOde(r) || t.length < 7) continue;
+        if (norm(r['kmak'] ?? '').isNotEmpty) continue;
+        if (dh != null && !dh.contains(norm(r['kalem'] ?? ''))) continue;
         gen[t.substring(0, 7)] = (gen[t.substring(0, 7)] ?? 0) + toD(r['tutar']);
       }
     }
@@ -295,15 +313,10 @@ class Store extends ChangeNotifier {
       }).toList();
 
   Future<void> load() async {
-    final dir = (Platform.isWindows || Platform.isMacOS || Platform.isLinux) ? await getApplicationSupportDirectory() : await getApplicationDocumentsDirectory();
-    docsDir = dir.path;
-    _f = File('${dir.path}/veri_v2.json');
-    String raw;
-    if (await _f.exists()) {
-      raw = await _f.readAsString();
-    } else {
+    var raw = await loadStateRaw() ?? '';
+    if (raw.isEmpty) {
       raw = await rootBundle.loadString('assets/data.json');
-      await _f.writeAsString(raw);
+      saveStateRaw(raw);
     }
     _parse(raw);
   }
@@ -347,7 +360,7 @@ class Store extends ChangeNotifier {
     _avgYc = null;
     notifyListeners();
     planlaBildirim();
-    _f.writeAsString(export());
+    saveStateRaw(export());
   }
 
   Future<void> loadFrom(String asset) async {
@@ -363,15 +376,7 @@ class Store extends ChangeNotifier {
     final a = Map<String, String>.from(ayar);
     _parse('{"isler":[],"giderler":[],"mazot":[],"musteriler":[],"makinalar":[]}');
     if (a.isNotEmpty) ayar = a;
-    try {
-      final logo = (a['logo'] ?? '').split(RegExp(r'[\\/]')).last;
-      final d = Directory('$docsDir/fotolar');
-      if (d.existsSync()) {
-        for (final f in d.listSync()) {
-          if (f is File && f.path.split(RegExp(r'[\\/]')).last != logo) f.deleteSync();
-        }
-      }
-    } catch (_) {}
+    await clearPhotos((a['logo'] ?? '').split(RegExp(r'[\\/]')).last);
     commit();
   }
 
@@ -385,7 +390,14 @@ class Store extends ChangeNotifier {
     }
   }
 
-  String id() => 'u${DateTime.now().microsecondsSinceEpoch}';
+  // Tarayıcıda (web) zaman damgası milisaniye hassasiyetinde olduğu için aynı anda üretilen kimlikler çakışmasın diye artırılır
+  int _lastIdT = 0;
+  String id() {
+    var t = DateTime.now().microsecondsSinceEpoch;
+    if (t <= _lastIdT) t = _lastIdT + 1;
+    _lastIdT = t;
+    return 'u$t';
+  }
 
   void ensure(R r) {
     final m = (r['musteri'] ?? '').trim(), k = (r['makina'] ?? '').trim();
@@ -575,10 +587,11 @@ class Store extends ChangeNotifier {
   String mCat(String name) => mKat[norm(name)] ?? '';
 
   // Alacak yaşlandırma (en eski işten başlayarak ödeme düşülür): 0-30, 31-90, 91-180, 180+ gün
-  List<double> get aging {
+  List<double> get aging => agingOf(isler);
+  List<double> agingOf(List<R> src) {
     final b = [0.0, 0.0, 0.0, 0.0];
     final byC = <String, List<R>>{};
-    for (final r in isler) {
+    for (final r in src) {
       (byC[norm(r['musteri'] ?? '')] ??= []).add(r);
     }
     byC.forEach((k, l) {
@@ -624,10 +637,6 @@ class Store extends ChangeNotifier {
   }
 }
 
-String docsDir = '';
-// Kayıtlı foto yolunu (eski mutlak yol olsa bile) bugünkü uygulama klasörüne çevirir
-String fp(String? p) => (p == null || p.isEmpty) ? '' : '$docsDir/fotolar/${p.split(RegExp(r'[\\/]')).last}';
-
 final S = Store();
 class AyNotifier extends ValueNotifier<int> {
   AyNotifier(super.value);
@@ -640,6 +649,379 @@ class AyNotifier extends ValueNotifier<int> {
 }
 
 final ayF = AyNotifier(0);
+
+// ============================ GÖRSEL / ANİMASYON YARDIMCILARI ============================
+class SoftTransitions extends PageTransitionsBuilder {
+  const SoftTransitions();
+  @override
+  Widget buildTransitions<T>(PageRoute<T> route, BuildContext context, Animation<double> animation, Animation<double> secondaryAnimation, Widget child) {
+    final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+    return FadeTransition(
+      opacity: curved,
+      child: SlideTransition(position: Tween<Offset>(begin: const Offset(0.05, 0), end: Offset.zero).animate(curved), child: child),
+    );
+  }
+}
+
+const softPages = PageTransitionsTheme(builders: <TargetPlatform, PageTransitionsBuilder>{
+  TargetPlatform.android: SoftTransitions(),
+  TargetPlatform.windows: SoftTransitions(),
+  TargetPlatform.linux: SoftTransitions(),
+  TargetPlatform.macOS: SoftTransitions(),
+});
+
+Widget fadeIn({required Widget child, int ms = 320, double dy = 14}) => TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: Duration(milliseconds: ms),
+      curve: Curves.easeOutCubic,
+      builder: (c, t, w) => Opacity(opacity: t, child: Transform.translate(offset: Offset(0, dy * (1 - t)), child: w)),
+      child: child,
+    );
+
+// Metindeki ilk sayıyı 0'dan gerçek değere sayarak gösterir (Türkçe biçim: 1.234,50 ₺).
+class AnimVal extends StatelessWidget {
+  final String text;
+  final TextStyle? style;
+  const AnimVal(this.text, {super.key, this.style});
+  static final _num = RegExp(r'-?\d[\d.]*(?:,\d+)?');
+  static final _ok = RegExp(r'^-?\d{1,3}(\.\d{3})*(,\d+)?$');
+  @override
+  Widget build(BuildContext context) {
+    final m = _num.firstMatch(text);
+    if (m == null || text.contains(':')) return Text(text, style: style);
+    final tok = m.group(0)!;
+    if (!_ok.hasMatch(tok)) return Text(text, style: style);
+    final dec = tok.contains(',') ? tok.split(',')[1].length : 0;
+    final v = double.tryParse(tok.replaceAll('.', '').replaceAll(',', '.'));
+    if (v == null) return Text(text, style: style);
+    final pre = text.substring(0, m.start), post = text.substring(m.end);
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: v),
+      duration: const Duration(milliseconds: 900),
+      curve: Curves.easeOutCubic,
+      builder: (c, x, _) {
+        final p = x.abs().toStringAsFixed(dec).split('.');
+        p[0] = p[0].replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (mm) => '.');
+        return Text('$pre${x < 0 ? '-' : ''}${p.join(',')}$post', style: style);
+      },
+    );
+  }
+}
+
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const EmptyState(this.text, {super.key, this.icon = Icons.inbox_outlined});
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.all(40),
+        child: Center(
+          child: TweenAnimationBuilder<double>(
+            tween: Tween<double>(begin: 0, end: 1),
+            duration: const Duration(milliseconds: 700),
+            curve: Curves.elasticOut,
+            builder: (c, t, _) => Column(mainAxisSize: MainAxisSize.min, children: [
+              Transform.scale(
+                  scale: t.clamp(0.0, 1.3).toDouble(),
+                  child: Container(padding: const EdgeInsets.all(18), decoration: BoxDecoration(color: amber.withAlpha(30), shape: BoxShape.circle), child: Icon(icon, size: 40, color: amber))),
+              const SizedBox(height: 12),
+              Opacity(opacity: t.clamp(0.0, 1.0).toDouble(), child: Text(text, textAlign: TextAlign.center, style: const TextStyle(color: grey))),
+            ]),
+          ),
+        ),
+      );
+}
+
+IconData machineIcon(String name) {
+  final n = norm(name);
+  if (n.contains('kamyon') || n.contains('romork') || n == 'tir' || n.startsWith('tir ') || n.endsWith(' tir')) return Icons.local_shipping;
+  if (n.contains('mazda')) return Icons.directions_car;
+  if (n.contains('adblue')) return Icons.opacity;
+  return Icons.precision_manufacturing;
+}
+
+const donutPal = <Color>[Color(0xFFF08A1C), blue, green, Color(0xFF7C3AED), Color(0xFF0891B2), Color(0xFF9CA3AF)];
+
+class _DonutPainter extends CustomPainter {
+  final List<double> v;
+  final List<Color> c;
+  final double t;
+  final Color track;
+  _DonutPainter(this.v, this.c, this.t, this.track);
+  @override
+  void paint(Canvas canvas, Size s) {
+    const full = 6.283185307179586;
+    final tot = v.fold(0.0, (a, b) => a + b);
+    final w = s.shortestSide * 0.18;
+    final rect = Rect.fromLTWH(w / 2, w / 2, s.width - w, s.height - w);
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w;
+    p.color = track;
+    canvas.drawArc(rect, 0, full, false, p);
+    if (tot <= 0) return;
+    var a = -full / 4;
+    for (var i = 0; i < v.length; i++) {
+      final sw = v[i] / tot * full * t;
+      if (sw <= 0) continue;
+      p.color = c[i % c.length];
+      canvas.drawArc(rect, a, sw > 0.04 ? sw - 0.02 : sw, false, p);
+      a += sw;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DonutPainter o) => true;
+}
+
+class DonutBox extends StatelessWidget {
+  final String title, center, sub;
+  final String? subtitle;
+  final List<String> labels;
+  final List<double> values;
+  final List<Color> colors;
+  final bool compact;
+  final VoidCallback? onTap;
+  const DonutBox({super.key, required this.title, this.subtitle, required this.center, required this.sub, required this.labels, required this.values, required this.colors, this.compact = false, this.onTap});
+
+  Widget _ring(double t, BuildContext c) => Stack(alignment: Alignment.center, children: [
+        Positioned.fill(child: CustomPaint(painter: _DonutPainter(values, colors, t, lineC(c)))),
+        FractionallySizedBox(
+          widthFactor: .6,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            FittedBox(fit: BoxFit.scaleDown, child: Text(center, style: TextStyle(fontWeight: FontWeight.w800, fontSize: compact ? 20 : 19))),
+            FittedBox(fit: BoxFit.scaleDown, child: Text(sub, style: const TextStyle(fontSize: 10.5, color: grey))),
+          ]),
+        ),
+      ]);
+
+  @override
+  Widget build(BuildContext context) {
+    final ring = TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 1100),
+      curve: Curves.easeOutCubic,
+      builder: (c, t, _) => compact
+          ? Center(child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 200), child: AspectRatio(aspectRatio: 1, child: _ring(t, c))))
+          : SizedBox(width: 150, height: 150, child: _ring(t, c)),
+    );
+    final legend = Column(children: [
+      for (var i = 0; i < labels.length; i++)
+        Padding(
+          padding: EdgeInsets.symmetric(vertical: compact ? 2.5 : 3.5),
+          child: Row(children: [
+            Container(width: compact ? 9 : 10, height: compact ? 9 : 10, decoration: BoxDecoration(color: colors[i % colors.length], shape: BoxShape.circle)),
+            SizedBox(width: compact ? 6 : 8),
+            Expanded(child: Text(labels[i], maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: compact ? 12 : 13))),
+            Text(tl(values[i]), style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 11.5 : 13)),
+          ]),
+        ),
+    ]);
+    return Box(
+      onTap: onTap,
+      pad: EdgeInsets.all(compact ? 12 : 14),
+      bottom: compact ? 0 : 10,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: compact ? 13.5 : 14.5)),
+        if (subtitle != null) Text(subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: grey)),
+        const SizedBox(height: 10),
+        if (compact) ...[ring, const SizedBox(height: 10), legend] else Row(children: [ring, const SizedBox(width: 16), Expanded(child: legend)]),
+      ]),
+    );
+  }
+}
+
+// Seçili yıl + ay'ın okunaklı adı: "2026 · Eylül", "2026", "Tüm yıllar · Eylül"
+String donemAdi(int m) => '${ayF.yil == 0 ? 'Tüm yıllar' : ayF.yil}${m == 0 ? '' : ' · ${aylar[m]}'}';
+
+// Belirli yıl (0 = hepsi) ve ay (0 = hepsi) kayıtları
+List<R> donemListe(List<R> l, int y, int m) => l.where((r) {
+      final t = r['tarih'] ?? '';
+      if (t.length < 7) return false;
+      if (y != 0 && !t.startsWith('$y')) return false;
+      if (m != 0 && mon(r) != m) return false;
+      return true;
+    }).toList();
+
+// ============================ IŞIK EFEKTLERİ ============================
+// Işıklı, dönen çerçeve (Özet ekranındaki marka bandında kullanılır)
+class GlowFrame extends StatefulWidget {
+  final Widget child;
+  final double radius;
+  const GlowFrame({super.key, required this.child, this.radius = 16});
+  @override
+  State<GlowFrame> createState() => _GlowFrameState();
+}
+
+class _GlowFrameState extends State<GlowFrame> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 6))..repeat();
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (S.ayar['isik'] == '0' || MediaQuery.disableAnimationsOf(context)) return widget.child;
+    return CustomPaint(foregroundPainter: _GlowPainter(_c, widget.radius), child: widget.child);
+  }
+}
+
+class _GlowPainter extends CustomPainter {
+  final Animation<double> a;
+  final double r;
+  _GlowPainter(this.a, this.r) : super(repaint: a);
+  @override
+  void paint(Canvas canvas, Size s) {
+    final rect = Offset.zero & s;
+    final rr = RRect.fromRectAndRadius(rect.deflate(1), Radius.circular(r));
+    final sh = SweepGradient(
+      colors: const [Color(0x00F08A1C), Color(0xFFFFD08A), Color(0xFFF08A1C), Color(0x00F08A1C), Color(0x00F08A1C), Color(0xFFFFD08A), Color(0xFFF08A1C), Color(0x00F08A1C), Color(0x00F08A1C)],
+      stops: const [0.0, 0.08, 0.2, 0.32, 0.5, 0.58, 0.7, 0.82, 1.0],
+      transform: GradientRotation(a.value * 6.283185307179586),
+    ).createShader(rect);
+    canvas.drawRRect(
+        rr,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1
+          ..color = const Color(0x22FFFFFF));
+    canvas.drawRRect(
+        rr,
+        Paint()
+          ..shader = sh
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 7
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 9));
+    canvas.drawRRect(
+        rr,
+        Paint()
+          ..shader = sh
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2.2);
+  }
+
+  @override
+  bool shouldRepaint(covariant _GlowPainter o) => o.r != r;
+}
+
+// Ekranın sol ve sağ kenarında yukarı-aşağı kayan parlak ışık (tüm uygulamanın üstünde, dokunmayı engellemez)
+class EdgeGlow extends StatefulWidget {
+  const EdgeGlow({super.key});
+  @override
+  State<EdgeGlow> createState() => _EdgeGlowState();
+}
+
+class _EdgeGlowState extends State<EdgeGlow> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(seconds: 7))..repeat();
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(child: CustomPaint(painter: _EdgePainter(_c), size: Size.infinite));
+}
+
+class _EdgePainter extends CustomPainter {
+  final Animation<double> a;
+  _EdgePainter(this.a) : super(repaint: a);
+  static const _orange = Color(0xFFF08A1C);
+  static const _hot = Color(0xFFFFD08A);
+
+  Shader _v(Rect r) => LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [_orange.withAlpha(0), _hot, _orange.withAlpha(0)]).createShader(r);
+
+  @override
+  void paint(Canvas canvas, Size s) {
+    final t = a.value;
+    final tri = 1 - (2 * ((t * 2) % 1) - 1).abs(); // 0..1..0 nefes alma
+    final seg = s.height * .35;
+    for (final left in [true, false]) {
+      // yumuşak kenar ışığı
+      final soft = Rect.fromLTWH(left ? 0 : s.width - 16, 0, 16, s.height);
+      canvas.drawRect(
+          soft,
+          Paint()
+            ..shader = LinearGradient(
+              begin: left ? Alignment.centerLeft : Alignment.centerRight,
+              end: left ? Alignment.centerRight : Alignment.centerLeft,
+              colors: [_orange.withAlpha((26 + 26 * tri).round()), _orange.withAlpha(0)],
+            ).createShader(soft));
+      // kayan parlak parça (sol: yukarıdan aşağı, sağ: aşağıdan yukarı)
+      final ph = left ? t : 1 - ((t + .5) % 1);
+      final y = -seg + ph * (s.height + seg);
+      final glow = Rect.fromLTWH(left ? 0 : s.width - 10, y, 10, seg);
+      final line = Rect.fromLTWH(left ? 0 : s.width - 3, y, 3, seg);
+      canvas.drawRect(
+          glow,
+          Paint()
+            ..shader = _v(glow)
+            ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6));
+      canvas.drawRect(line, Paint()..shader = _v(line));
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _EdgePainter o) => false;
+}
+
+// Özet ekranının üstündeki marka bandı (logo + firma + tarih)
+Widget brandBand(BuildContext c, double kalan, String donem) {
+  final d = DateTime.now();
+  const gunler = ['Pazartesi', 'Salı', 'Çarşamba', 'Perşembe', 'Cuma', 'Cumartesi', 'Pazar'];
+  final f = (S.ayar['firma'] ?? '').toString().trim();
+  final firma = f.isEmpty ? 'TALYA HAFRİYAT' : f;
+  final bugun = S.isler.where((r) => r['tarih'] == todayIso()).length;
+  Widget chip(IconData ic, String t) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        decoration: BoxDecoration(color: Colors.white.withAlpha(28), borderRadius: BorderRadius.circular(20)),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(ic, size: 13, color: amber),
+          const SizedBox(width: 4),
+          Text(t, style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600)),
+        ]),
+      );
+  return fadeIn(
+    ms: 500,
+    child: Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: GlowFrame(
+        radius: 20,
+        child: Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xFF0C0C0E), Color(0xFF241608), Color(0xFF9A4F0B)]),
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [BoxShadow(color: amber.withAlpha(60), blurRadius: 18, offset: const Offset(0, 6))],
+      ),
+      child: Row(children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(16),
+          child: Image.asset('assets/logo.png', width: 92, height: 92, fit: BoxFit.cover, errorBuilder: (a, b, e) => const SizedBox(width: 92, height: 92)),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(d.hour < 6 ? 'İyi geceler' : (d.hour < 12 ? 'Günaydın' : (d.hour < 18 ? 'İyi günler' : 'İyi akşamlar')), style: TextStyle(color: amber.withAlpha(230), fontSize: 11.5, fontWeight: FontWeight.w700, letterSpacing: .4)),
+            Text(firma, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w900, fontSize: 19, letterSpacing: .8)),
+            const SizedBox(height: 2),
+            Text('${d.day} ${aylar[d.month]} ${d.year} · ${gunler[d.weekday - 1]}', style: const TextStyle(color: Colors.white70, fontSize: 12)),
+            const SizedBox(height: 10),
+            Wrap(spacing: 6, runSpacing: 6, children: [
+              chip(Icons.calendar_month, donem),
+              if (bugun > 0) chip(Icons.agriculture, 'Bugün $bugun iş'),
+              if (kalan > 0.5) chip(Icons.hourglass_bottom, 'Alacak ${tl(kalan)}') else chip(Icons.check_circle_outline, 'Alacak yok'),
+            ]),
+          ]),
+        ),
+      ]),
+    ),
+      ),
+    ),
+  );
+}
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -663,6 +1045,7 @@ class App extends StatelessWidget {
             useMaterial3: true,
             colorScheme: ColorScheme.fromSeed(seedColor: amber, brightness: Brightness.light),
             scaffoldBackgroundColor: bg,
+            pageTransitionsTheme: softPages,
             appBarTheme: const AppBarTheme(
                 backgroundColor: navy, foregroundColor: Colors.white, elevation: 0, titleTextStyle: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white)),
             navigationBarTheme: NavigationBarThemeData(
@@ -672,17 +1055,23 @@ class App extends StatelessWidget {
             useMaterial3: true,
             colorScheme: ColorScheme.fromSeed(seedColor: amber, brightness: Brightness.dark),
             scaffoldBackgroundColor: bgDark,
+            pageTransitionsTheme: softPages,
             appBarTheme: const AppBarTheme(
                 backgroundColor: navy, foregroundColor: Colors.white, elevation: 0, titleTextStyle: TextStyle(fontSize: 20, fontWeight: FontWeight.w600, color: Colors.white)),
           ),
           builder: (context, child) {
             darkMode = Theme.of(context).brightness == Brightness.dark;
-            return LockGate(
+            final inner = LockGate(
                 child: LayoutBuilder(builder: (c, cons) {
               final w = S.ayar['pencere'] == 'dar' ? 560.0 : (S.ayar['pencere'] == 'orta' ? 1000.0 : 0.0);
               if (cons.maxWidth <= 760 || w == 0 || cons.maxWidth <= w) return child ?? const SizedBox();
               return Container(color: const Color(0xFFD1D5DB), child: Align(alignment: Alignment.topCenter, child: SizedBox(width: w, height: double.infinity, child: child ?? const SizedBox())));
             }));
+            final isik = S.ayar['isik'] != '0' && !MediaQuery.disableAnimationsOf(context);
+            return Stack(alignment: Alignment.topLeft, children: [
+              Positioned.fill(child: inner),
+              if (isik) const Positioned.fill(child: IgnorePointer(child: EdgeGlow())),
+            ]);
           },
           home: const Home(),
         ),
@@ -800,10 +1189,10 @@ class _HomeState extends State<Home> {
                         child: SizedBox(
                           width: itemW,
                           child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                            Badge(isLabelVisible: cnt > 0, label: Text('$cnt'), child: Icon(on ? it[1] as IconData : it[0] as IconData, color: on ? inkNavy : grey)),
+                            Badge(isLabelVisible: cnt > 0, label: Text('$cnt'), child: AnimatedScale(scale: on ? 1.18 : 1.0, duration: const Duration(milliseconds: 220), curve: Curves.easeOutBack, child: Icon(on ? it[1] as IconData : it[0] as IconData, color: on ? inkNavy : grey))),
                             const SizedBox(height: 3),
-                            Text(it[2] as String, style: TextStyle(fontSize: 10.5, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? inkNavy : grey)),
-                            if (on) Container(margin: const EdgeInsets.only(top: 3), height: 3, width: 22, decoration: BoxDecoration(color: amber, borderRadius: BorderRadius.circular(2))),
+                            AnimatedDefaultTextStyle(duration: const Duration(milliseconds: 200), style: TextStyle(fontSize: 10.5, fontWeight: on ? FontWeight.w700 : FontWeight.w500, color: on ? inkNavy : grey), child: Text(it[2] as String)),
+                            AnimatedContainer(duration: const Duration(milliseconds: 260), curve: Curves.easeOutCubic, margin: const EdgeInsets.only(top: 3), height: 3, width: on ? 22 : 0, decoration: BoxDecoration(color: amber, borderRadius: BorderRadius.circular(2))),
                           ]),
                         ),
                       );
@@ -830,12 +1219,31 @@ class Box extends StatelessWidget {
   Widget build(BuildContext context) {
     final d = isDark(context);
     final fill = color == null ? (d ? cardDark : Colors.white) : (d ? Color.alphaBlend(color!.withAlpha(40), cardDark) : color!);
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottom),
-      child: Material(
-        color: fill,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: border ?? (d ? lineDark : line), width: border == null ? 1 : 1.6)),
-        child: InkWell(borderRadius: BorderRadius.circular(16), onTap: onTap, child: Padding(padding: pad, child: child)),
+    return fadeIn(
+      ms: 300,
+      dy: 12,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottom),
+        child: Material(
+          color: fill,
+          elevation: d ? 0 : 1.5,
+          shadowColor: Colors.black45,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16), side: BorderSide(color: border ?? (d ? lineDark : line), width: border == null ? 1 : 1.6)),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onTap,
+            child: Stack(fit: StackFit.passthrough, children: [
+              Padding(padding: pad, child: child),
+              if (border != null)
+                Positioned(
+                  left: 0,
+                  top: 10,
+                  bottom: 10,
+                  child: Container(width: 4, decoration: BoxDecoration(color: border, borderRadius: const BorderRadius.horizontal(right: Radius.circular(4)))),
+                ),
+            ]),
+          ),
+        ),
       ),
     );
   }
@@ -874,7 +1282,23 @@ class StatCard extends StatelessWidget {
   final String label, value;
   final Color? color;
   final IconData? icon;
-  const StatCard(this.label, this.value, {super.key, this.color, this.icon});
+  final double? trend; // önceki döneme göre % değişim (null: gösterme)
+  final bool upGood; // artış iyi mi? (gider için false)
+  final String trendLabel;
+  const StatCard(this.label, this.value, {super.key, this.color, this.icon, this.trend, this.upGood = true, this.trendLabel = ''});
+
+  Widget _trend() {
+    final t = trend!;
+    if (t.abs() < 0.5) return Text('≈ aynı · $trendLabel', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 10.5, color: grey));
+    final c = ((t >= 0) == upGood) ? green : red;
+    final pct = t.abs() >= 1000 ? '999+' : t.abs().round().toString();
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      Icon(t >= 0 ? Icons.arrow_upward : Icons.arrow_downward, size: 12, color: c),
+      const SizedBox(width: 2),
+      Flexible(child: Text('%$pct $trendLabel', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 10.5, color: c, fontWeight: FontWeight.w600))),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) => Container(
         padding: const EdgeInsets.all(14),
@@ -886,7 +1310,8 @@ class StatCard extends StatelessWidget {
             Expanded(child: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, style: const TextStyle(color: grey, fontSize: 12))),
           ]),
           const SizedBox(height: 6),
-          FittedBox(fit: BoxFit.scaleDown, child: Text(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color))),
+          FittedBox(fit: BoxFit.scaleDown, child: AnimVal(value, style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700, color: color))),
+          if (trend != null) Padding(padding: const EdgeInsets.only(top: 3), child: _trend()),
         ]),
       );
 }
@@ -899,6 +1324,7 @@ Widget two(String a, String b, {Color? ac, Color? bc}) => Column(mainAxisSize: M
 Widget secTitle(String t, {Widget? trailing}) => Padding(
       padding: const EdgeInsets.fromLTRB(4, 14, 4, 8),
       child: Row(children: [
+        Container(width: 3, height: 13, margin: const EdgeInsets.only(right: 8), decoration: BoxDecoration(color: amber, borderRadius: BorderRadius.circular(2))),
         Expanded(child: Text(t.toUpperCase(), style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800, letterSpacing: .6, color: grey))),
         if (trailing != null) trailing,
       ]),
@@ -1281,6 +1707,7 @@ List<Fld> giderFl() => [
       const Fld('tarih', 'Tarih', 'd'),
       const Fld('tutar', 'Tutar (₺)', 'n'),
       const Fld('mz', 'Bu gider mazot ödemesi mi?', 's', ['0=Hayır', '1=Evet (mazot borcumdan düşer)']),
+      Fld('kmak', 'Karlılıkta bu makinanın gideri (ops.: lastik, tamir vb.)', 'p', S.makinalar),
       const Fld('aciklama', 'Açıklama', 'm'),
     ];
 List<Fld> mazotFl() => [
@@ -1321,10 +1748,8 @@ String toText(Rep r) {
 // ---- PDF ----
 Future<pw.ImageProvider?> _img(String? p) async {
   try {
-    if (p == null || p.isEmpty) return null;
-    final f = File(fp(p));
-    if (!await f.exists()) return null;
-    return pw.MemoryImage(await f.readAsBytes());
+    final b = await photoBytes(p);
+    return b == null ? null : pw.MemoryImage(b);
   } catch (_) {
     return null;
   }
@@ -1342,23 +1767,27 @@ List<pw.Widget> _pdfBlock(Rep r, {pw.ImageProvider? logo, bool dark = false, pw.
     w[i] = pw.FlexColumnWidth(m.clamp(4, 26).toDouble());
   }
   final right = [for (var i = 0; i < n; i++) r.rows.isNotEmpty && r.rows.first[i] is num];
-  pw.Widget cell(String t, int i, {bool bold = false}) => pw.Padding(
-        padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+  final pOrange = PdfColor.fromHex('#F08A1C');
+  final pRed = PdfColor.fromHex('#B91C1C');
+  PdfColor? negRed(Object v) => (v is num && v < 0) ? pRed : null;
+  pw.Widget cell(String t, int i, {bool bold = false, PdfColor? color}) => pw.Padding(
+        padding: const pw.EdgeInsets.symmetric(horizontal: 4, vertical: 3.5),
         child: pw.Align(
             alignment: right[i] ? pw.Alignment.centerRight : pw.Alignment.centerLeft,
-            child: pw.Text(t, style: pw.TextStyle(fontSize: 8.5, fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal))),
+            child: pw.Text(t, style: pw.TextStyle(fontSize: 8.5, fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal, color: color))),
       );
   return [
     pw.Container(
       width: double.infinity,
       padding: const pw.EdgeInsets.all(10),
-      decoration: pw.BoxDecoration(color: PdfColor.fromHex('#1F2937'), borderRadius: const pw.BorderRadius.all(pw.Radius.circular(6))),
+      decoration: pw.BoxDecoration(color: PdfColor.fromHex('#17181A'), border: pw.Border(bottom: pw.BorderSide(color: pOrange, width: 3))),
       child: pw.Row(crossAxisAlignment: pw.CrossAxisAlignment.center, children: [
         pw.Expanded(
           child: pw.Column(crossAxisAlignment: pw.CrossAxisAlignment.start, children: [
             pw.Text(r.title, style: pw.TextStyle(color: PdfColors.white, fontSize: 15, fontWeight: pw.FontWeight.bold)),
-            if (r.sub.isNotEmpty) pw.Text(r.sub, style: const pw.TextStyle(color: PdfColors.grey300, fontSize: 9)),
+            if (r.sub.isNotEmpty) pw.Text(r.sub, style: pw.TextStyle(color: PdfColor.fromHex('#FDBA74'), fontSize: 9)),
             if (firm.isNotEmpty) pw.Text(firm, style: const pw.TextStyle(color: PdfColors.grey400, fontSize: 8)),
+            if (r.rows.isNotEmpty) pw.Text('${r.rows.length} kayıt', style: pw.TextStyle(color: pOrange, fontSize: 8, fontWeight: pw.FontWeight.bold)),
           ]),
         ),
         if (logo != null)
@@ -1372,18 +1801,18 @@ List<pw.Widget> _pdfBlock(Rep r, {pw.ImageProvider? logo, bool dark = false, pw.
     pw.SizedBox(height: 8),
     if (photo != null) pw.Container(height: 130, alignment: pw.Alignment.center, margin: const pw.EdgeInsets.only(bottom: 8), child: pw.Image(photo, fit: pw.BoxFit.contain)),
     pw.Table(
-      border: pw.TableBorder.all(color: PdfColors.grey400, width: 0.4),
+      border: pw.TableBorder.all(color: PdfColors.grey300, width: 0.3),
       columnWidths: w,
       children: [
-        pw.TableRow(repeat: true, decoration: pw.BoxDecoration(color: PdfColor.fromHex('#E5E7EB')), children: [for (var i = 0; i < n; i++) cell(r.head[i], i, bold: true)]),
+        pw.TableRow(repeat: true, decoration: pw.BoxDecoration(color: PdfColor.fromHex('#2B2C30')), children: [for (var i = 0; i < n; i++) cell(r.head[i], i, bold: true, color: PdfColors.white)]),
         for (var k = 0; k < r.rows.length; k++)
           pw.TableRow(
-              decoration: k.isOdd ? pw.BoxDecoration(color: PdfColor.fromHex('#F9FAFB')) : null,
-              children: [for (var i = 0; i < n; i++) cell(cellText(r.rows[k][i], i, r, pdf: true), i)]),
+              decoration: k.isOdd ? pw.BoxDecoration(color: PdfColor.fromHex('#FFF7ED')) : null,
+              children: [for (var i = 0; i < n; i++) cell(cellText(r.rows[k][i], i, r, pdf: true), i, color: negRed(r.rows[k][i]))]),
         if (r.foot.isNotEmpty)
           pw.TableRow(
-              decoration: pw.BoxDecoration(color: PdfColor.fromHex('#FDE9C4')),
-              children: [for (var i = 0; i < n; i++) cell(cellText(r.foot[i], i, r, pdf: true), i, bold: true)]),
+              decoration: pw.BoxDecoration(color: PdfColor.fromHex('#FFD9A0')),
+              children: [for (var i = 0; i < n; i++) cell(cellText(r.foot[i], i, r, pdf: true), i, bold: true, color: negRed(r.foot[i]))]),
       ],
     ),
     pw.SizedBox(height: 16),
@@ -1407,10 +1836,14 @@ Future<List<int>> toPdf(Rep r) async {
       theme: pw.ThemeData.withFont(base: reg, bold: bold),
       buildBackground: wmImg != null ? (ctx) => pw.FullPage(ignoreMargins: true, child: pw.Center(child: pw.Image(wmImg!, width: 380))) : null,
     ),
-    footer: (ctx) => pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
-      pw.Text(firm.isEmpty ? 'İş Takip · ${dshow(todayIso())}' : '$firm · ${dshow(todayIso())}', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
-      pw.Text('Sayfa ${ctx.pageNumber}/${ctx.pagesCount}', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
-    ]),
+    footer: (ctx) => pw.Container(
+      padding: const pw.EdgeInsets.only(top: 4),
+      decoration: pw.BoxDecoration(border: pw.Border(top: pw.BorderSide(color: PdfColor.fromHex('#F08A1C'), width: 0.8))),
+      child: pw.Row(mainAxisAlignment: pw.MainAxisAlignment.spaceBetween, children: [
+        pw.Text(firm.isEmpty ? 'İş Takip · ${dshow(todayIso())}' : '$firm · ${dshow(todayIso())}', style: const pw.TextStyle(fontSize: 8, color: PdfColors.grey600)),
+        pw.Text('Sayfa ${ctx.pageNumber}/${ctx.pagesCount}', style: pw.TextStyle(fontSize: 8, color: PdfColor.fromHex('#F08A1C'), fontWeight: pw.FontWeight.bold)),
+      ]),
+    ),
     build: (ctx) => [..._pdfBlock(r, logo: logo, dark: lp?.dark ?? false, photo: photo, firm: firm), for (final e in r.extra) ..._pdfBlock(e, logo: logo, dark: lp?.dark ?? false)],
   ));
   return doc.save();
@@ -1574,22 +2007,7 @@ List<int> toXlsx(Rep r) {
   return _zip(ordered);
 }
 
-Future<String?> shareBytes(List<int> bytes, String name) async {
-  if (Platform.isMacOS || Platform.isWindows || Platform.isLinux) {
-    final dir = await getDownloadsDirectory() ?? await getApplicationDocumentsDirectory();
-    final f = File('${dir.path}/$name');
-    await f.writeAsBytes(bytes);
-    try {
-      await launchUrl(Uri.file(f.path));
-    } catch (_) {}
-    return f.path;
-  }
-  final dir = await getTemporaryDirectory();
-  final f = File('${dir.path}/$name');
-  await f.writeAsBytes(bytes);
-  await SharePlus.instance.share(ShareParams(files: [XFile(f.path)], subject: name));
-  return null;
-}
+Future<String?> shareBytes(List<int> bytes, String name) => saveExport(bytes, name);
 
 Future<void> exportSheet(BuildContext c, String title, Rep Function(int, String?) build,
         {List<String> scopes = const [], String? selLabel, List<String> Function()? selOptions, bool musteri = false, bool multi = false}) =>
@@ -1698,7 +2116,7 @@ class _ExportState extends State<_ExportSheet> {
             if (busy) const LinearProgressIndicator(),
             ListTile(leading: const Icon(Icons.picture_as_pdf, color: red), title: const Text('PDF olarak paylaş / kaydet'), onTap: busy ? null : () => _go('pdf')),
             ListTile(leading: const Icon(Icons.print), title: const Text('Yazıcıya yazdır'), subtitle: const Text('Yazıcıyı seçip yazdırır', style: TextStyle(fontSize: 12)), onTap: busy ? null : () => _go('print')),
-            if (Platform.isWindows || Platform.isMacOS || Platform.isLinux)
+            if (isDesktop)
               ListTile(leading: const Icon(Icons.print_outlined, color: green), title: const Text('Varsayılan yazıcıya direkt yazdır'), subtitle: const Text('Pencere açmadan hemen yazdırır', style: TextStyle(fontSize: 12)), onTap: busy ? null : () => _go('printd')),
             ListTile(leading: const Icon(Icons.table_chart, color: green), title: const Text('Excel (.xlsx) olarak paylaş / kaydet'), onTap: busy ? null : () => _go('xlsx')),
             ListTile(leading: const Icon(Icons.chat, color: Color(0xFF25D366)), title: const Text('WhatsApp\'a metin olarak gönder'), onTap: busy ? null : () => _go('wa')),
@@ -2009,7 +2427,7 @@ class _GVState extends State<GroupView> {
                   if (groups.isEmpty) const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('Kayıt bulunamadı'))),
                   for (final g in groups) cfg.card(c, g),
                 ] else ...[
-                  if (sg == null) const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('Bu dönemde kayıt yok'))),
+                  if (sg == null) const EmptyState('Bu dönemde kayıt yok'),
                   if (sg != null) ...[cfg.summary(sg.l), ...detailRows(c, cfg, sg.l)],
                 ],
               ]),
@@ -2034,7 +2452,7 @@ class GroupDetailPage extends StatelessWidget {
           body: ListView(padding: const EdgeInsets.fromLTRB(12, 10, 12, 90), children: [
             cfg.summary(l),
             const SizedBox(height: 4),
-            if (l.isEmpty) const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('Bu dönemde kayıt yok'))),
+            if (l.isEmpty) const EmptyState('Bu dönemde kayıt yok'),
             ...detailRows(c, cfg, l),
           ]),
           floatingActionButton: FloatingActionButton(onPressed: () => cfg.onAdd(c, keyName), child: const Icon(Icons.add)),
@@ -2671,7 +3089,7 @@ class MakinaTab extends StatelessWidget {
             const AyDrop(),
           ]),
           body: ListView(padding: const EdgeInsets.fromLTRB(12, 12, 12, 90), children: [
-            if (l.isEmpty) const Padding(padding: EdgeInsets.all(40), child: Center(child: Text('Henüz makina yok. Sağ alttaki + ile ekleyin.', style: TextStyle(color: grey)))),
+            if (l.isEmpty) const EmptyState('Henüz makina yok. Sağ alttaki + ile ekleyin.', icon: Icons.precision_manufacturing),
             for (final s in l)
               Box(
                 onTap: () => push(c, MakinaDetay(s.name)),
@@ -2835,7 +3253,12 @@ class OzetTab extends StatelessWidget {
     final b = List.generate(12, (i) => sum(S.isler.where((r) => mon(r) == i + 1 && (r['tarih'] ?? '').startsWith(yy)), borc));
     final g = List.generate(12, (i) => sum(S.giderler.where((r) => mon(r) == i + 1 && (r['tarih'] ?? '').startsWith(yy)), (r) => toD(r['tutar'])));
     final mx = [...b, ...g].fold(0.0, (a, v) => v > a ? v : a);
-    Widget bar(double v, Color c) => Container(width: 8, height: mx == 0 ? 0 : 100 * v / mx, decoration: BoxDecoration(color: c, borderRadius: const BorderRadius.vertical(top: Radius.circular(3))));
+    final sec = ayF.value; // 0 = tüm aylar
+    Widget bar(double v, Color c) => TweenAnimationBuilder<double>(
+        tween: Tween<double>(begin: 0, end: mx == 0 ? 0.0 : 100 * v / mx),
+        duration: const Duration(milliseconds: 800),
+        curve: Curves.easeOutCubic,
+        builder: (ctx, h, _) => Container(width: 8, height: h, decoration: BoxDecoration(color: c, borderRadius: const BorderRadius.vertical(top: Radius.circular(3)))));
     return Box(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
@@ -2850,9 +3273,9 @@ class OzetTab extends StatelessWidget {
           for (var i = 0; i < 12; i++)
             Expanded(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
-                SizedBox(height: 100, child: Row(crossAxisAlignment: CrossAxisAlignment.end, mainAxisAlignment: MainAxisAlignment.center, children: [bar(b[i], blue), const SizedBox(width: 2), bar(g[i], red)])),
+                SizedBox(height: 100, child: Row(crossAxisAlignment: CrossAxisAlignment.end, mainAxisAlignment: MainAxisAlignment.center, children: [bar(b[i], sec == 0 || sec == i + 1 ? blue : blue.withAlpha(90)), const SizedBox(width: 2), bar(g[i], sec == 0 || sec == i + 1 ? red : red.withAlpha(90))])),
                 const SizedBox(height: 4),
-                Text(aylar[i + 1].substring(0, 3), style: const TextStyle(fontSize: 9, color: grey)),
+                Text(aylar[i + 1].substring(0, 3), style: TextStyle(fontSize: 9, color: sec == i + 1 ? amber : grey, fontWeight: sec == i + 1 ? FontWeight.w800 : FontWeight.normal)),
               ]),
             ),
         ]),
@@ -2883,7 +3306,11 @@ class OzetTab extends StatelessWidget {
                 const SizedBox(height: 3),
                 ClipRRect(
                   borderRadius: BorderRadius.circular(3),
-                  child: LinearProgressIndicator(value: mx == 0 ? 0.0 : (map[k] ?? 0.0) / mx, minHeight: 5, color: green, backgroundColor: const Color(0xFFE8ECEF)),
+                  child: TweenAnimationBuilder<double>(
+                    tween: Tween<double>(begin: 0, end: mx == 0 ? 0.0 : (map[k] ?? 0.0) / mx),
+                    duration: const Duration(milliseconds: 800),
+                    curve: Curves.easeOutCubic,
+                    builder: (ctx, x, _) => LinearProgressIndicator(value: x, minHeight: 5, color: green, backgroundColor: const Color(0xFFE8ECEF))),
                 ),
               ]),
             ),
@@ -2944,6 +3371,9 @@ class OzetTab extends StatelessWidget {
         final js = S.byMonth(S.isler, m);
         final borcT = sum(js, borc), alinan = sum(js, (r) => toD(r['alinan']));
         final kalanAll = sum(S.isler, borc) - sum(S.isler, (r) => toD(r['alinan']));
+        final kalanD = borcT - alinan; // seçili yıl/ay için müşterilerde kalan
+        final donem = donemAdi(m);
+        final chartYil = ayF.yil == 0 ? S.year : '${ayF.yil}';
         final gider = sum(S.byMonth(S.giderler, m), (r) => toD(r['tutar']));
         final yakitOdT = sum(S.byMonth(S.giderler, m).where(yakitOde), (r) => toD(r['tutar']));
         final yakitL = sum(S.byMonth(S.mazot, m).where((r) => r['tur'] != 'giren'), (r) => toD(r['litre']));
@@ -2951,7 +3381,70 @@ class OzetTab extends StatelessWidget {
         final kdvT = sum(js, kdvTutar);
         final net = borcT - kdvT - gider, kasa = alinan - gider;
         final ms = S.makinaStat(m).where((s) => s.active).toList();
-        final borclu = (S.cust.values.where((s) => s.kalan > 0.5).toList()..sort((a, b) => b.kalan.compareTo(a.kalan))).take(5).toList();
+        // Seçili yıl/ay içindeki işlerden müşteri bazında kalan borç
+        final borcMap = <String, CStat>{};
+        for (final r in js) {
+          final k = norm(r['musteri'] ?? '');
+          final nm = S.cust[k]?.name ?? ((r['musteri'] ?? '').trim().isEmpty ? 'Belirsiz' : r['musteri']!.trim());
+          final cs = borcMap.putIfAbsent(k, () => CStat(nm));
+          cs.borc += borc(r);
+          cs.alinan += toD(r['alinan']);
+        }
+        final borclu = (borcMap.values.where((s) => s.kalan > 0.5).toList()..sort((a, b) => b.kalan.compareTo(a.kalan))).take(5).toList();
+        // Önceki döneme göre değişim (yıl seçiliyse): yıl görünümünde geçen yıl, ay görünümünde önceki ay
+        final yy = ayF.yil;
+        int? py, pm;
+        if (yy != 0) {
+          if (m == 0) {
+            py = yy - 1;
+            pm = 0;
+          } else if (m == 1) {
+            py = yy - 1;
+            pm = 12;
+          } else {
+            py = yy;
+            pm = m - 1;
+          }
+        }
+        final pj = py == null ? <R>[] : donemListe(S.isler, py, pm!);
+        final pg = py == null ? <R>[] : donemListe(S.giderler, py, pm!);
+        final hasPrev = pj.isNotEmpty || pg.isNotEmpty;
+        final pBorc = sum(pj, borc), pAl = sum(pj, (r) => toD(r['alinan'])), pGid = sum(pg, (r) => toD(r['tutar']));
+        final pNet = pBorc - sum(pj, kdvTutar) - pGid;
+        double? chg(double now, double before) => (!hasPrev || before.abs() < 1) ? null : (now - before) / before.abs() * 100;
+        final trLbl = m == 0 ? 'geçen yıla göre' : 'önceki aya göre';
+        final kalemMap = <String, double>{};
+        for (final r in S.byMonth(S.giderler, m)) {
+          final k = (r['kalem'] ?? '').trim().isEmpty ? 'Diğer' : (r['kalem'] ?? '').trim();
+          kalemMap[k] = (kalemMap[k] ?? 0) + toD(r['tutar']);
+        }
+        final kalemSrt = kalemMap.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+        final dgLabels = <String>[for (final e in kalemSrt.take(5)) e.key];
+        final dgVals = <double>[for (final e in kalemSrt.take(5)) e.value];
+        if (kalemSrt.length > 5) {
+          dgLabels.add('Diğer');
+          dgVals.add(kalemSrt.skip(5).fold(0.0, (a, e) => a + e.value));
+        }
+        Widget donutTahsilat(bool cp) => DonutBox(
+            title: 'Tahsilat durumu',
+            subtitle: donem,
+            center: '%${borcT > 0 ? (alinan / borcT * 100).round() : 0}',
+            sub: 'tahsil edildi',
+            labels: const ['Alınan', 'Kalan'],
+            values: [alinan, (borcT - alinan) < 0 ? 0.0 : (borcT - alinan)],
+            colors: const [green, red],
+            compact: cp,
+            onTap: () => push(c, const TahsilatPage()));
+        Widget donutGider(bool cp) => DonutBox(
+            title: 'Gider dağılımı',
+            subtitle: donem,
+            center: tl(gider),
+            sub: 'toplam',
+            labels: dgLabels,
+            values: dgVals,
+            colors: donutPal,
+            compact: cp,
+            onTap: () => goTab?.call(6));
         return Scaffold(
           appBar: AppBar(title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [const Text('Özet ve Analiz'), Text('Sürüm 15 · 2.4.0+14 · ${Nat.ad}', style: const TextStyle(fontSize: 10.5, color: Colors.white70, fontWeight: FontWeight.w400))]), actions: [
             const AyDrop(),
@@ -2969,24 +3462,41 @@ class OzetTab extends StatelessWidget {
             ),
           ]),
           body: ListView(padding: const EdgeInsets.all(12), children: [
+            brandBand(c, kalanD, donem),
             bakimBanner(),
             alacakBanner(),
             uyariBannerlari(),
             GridView(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: (MediaQuery.of(c).size.width ~/ 320).clamp(2, 6), mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 100),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: (MediaQuery.of(c).size.width ~/ 320).clamp(2, 6), mainAxisSpacing: 10, crossAxisSpacing: 10, mainAxisExtent: 118),
               children: [
-                StatCard('Toplam iş (borç)', tl(borcT), icon: Icons.work_outline),
-                StatCard('Alınan', tl(alinan), color: green, icon: Icons.south_west),
-                StatCard('Müşterilerde kalan (tüm zamanlar)', tl(kalanAll), color: red, icon: Icons.hourglass_bottom),
-                StatCard('Depoda mazot', '${f2(S.depo)} L', icon: Icons.local_gas_station),
-                StatCard('Giderler', tl(gider), color: red, icon: Icons.receipt_long),
-                StatCard('Net kâr (iş – gider)', tl(net), color: signC(net), icon: Icons.trending_up),
+                StatCard('Toplam iş (borç)', tl(borcT), icon: Icons.work_outline, trend: chg(borcT, pBorc), trendLabel: trLbl),
+                StatCard('Alınan', tl(alinan), color: green, icon: Icons.south_west, trend: chg(alinan, pAl), trendLabel: trLbl),
+                StatCard('Müşterilerde kalan ($donem)', tl(kalanD), color: red, icon: Icons.hourglass_bottom),
+                StatCard('Toplam alacak (tüm zamanlar)', tl(kalanAll), color: red, icon: Icons.account_balance),
+                StatCard('Giderler', tl(gider), color: red, icon: Icons.receipt_long, trend: chg(gider, pGid), upGood: false, trendLabel: trLbl),
+                StatCard('Net kâr (iş – gider)', tl(net), color: signC(net), icon: Icons.trending_up, trend: chg(net, pNet), trendLabel: trLbl),
                 StatCard('Kasa (alınan – gider)', tl(kasa), color: signC(kasa), icon: Icons.account_balance_wallet_outlined),
+                StatCard('Depoda mazot (şu an)', '${f2(S.depo)} L', icon: Icons.local_gas_station),
               ],
             ),
             const SizedBox(height: 10),
+            if (borcT > 0 && gider > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: IntrinsicHeight(
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                    Expanded(child: donutTahsilat(true)),
+                    const SizedBox(width: 10),
+                    Expanded(child: donutGider(true)),
+                  ]),
+                ),
+              )
+            else ...[
+              if (borcT > 0) donutTahsilat(false),
+              if (gider > 0) donutGider(false),
+            ],
             Box(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Row(children: [Icon(Icons.local_gas_station, size: 18, color: orange), SizedBox(width: 6), Text('Mazot', style: TextStyle(fontWeight: FontWeight.w700))]),
@@ -3045,11 +3555,11 @@ class OzetTab extends StatelessWidget {
                           if (e[1] == 'm') {
                             exportSheet(c, 'Müşteri raporu', repMusteriSel, scopes: const ['Tüm müşteriler', 'Sadece borçlular'], selLabel: 'Müşteri / kategori seç', selOptions: musteriSelOpts, musteri: true);
                           } else if (e[1] == 'g') {
-                            exportSheet(c, 'Gider raporu (${aylar[m]})', (sc, sel) => repGider(m, sel), selLabel: 'Kalem / kategori seç', selOptions: giderSelOpts);
+                            exportSheet(c, 'Gider raporu ($donem)', (sc, sel) => repGider(m, sel), selLabel: 'Kalem / kategori seç', selOptions: giderSelOpts);
                           } else if (e[1] == 'k') {
-                            exportSheet(c, 'Makina raporu (${aylar[m]})', (sc, sel) => repMakina(m, sel), selLabel: 'Makina seç (birden fazla seçilebilir)', selOptions: () => [...S.makinalar], multi: true);
+                            exportSheet(c, 'Makina raporu ($donem)', (sc, sel) => repMakina(m, sel), selLabel: 'Makina seç (birden fazla seçilebilir)', selOptions: () => [...S.makinalar], multi: true);
                           } else {
-                            exportSheet(c, 'Aylık yönetim özeti (${aylar[m]})', (sc, sel) => repAylik(m));
+                            exportSheet(c, 'Aylık yönetim özeti ($donem)', (sc, sel) => repAylik(m));
                           }
                         },
                         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [Icon(e[2] as IconData, size: 20), const SizedBox(height: 4), Text(e[0] as String, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12))]),
@@ -3058,16 +3568,16 @@ class OzetTab extends StatelessWidget {
                   ),
               ]),
             ),
-            secTitle('Aylık görünüm'),
+            secTitle('Aylık görünüm · $chartYil'),
             _chart(),
-            secTitle('Aylık tahsilat (müşterilerden alınan)'),
+            secTitle('Aylık tahsilat · $chartYil'),
             _tahsilatAylik(c),
-            secTitle('KDV tutarı (aylık / yıllık)'),
+            secTitle('KDV tutarı · ${ayF.yil == 0 ? 'Tüm yıllar' : '${ayF.yil}'}'),
             _kdvAylik(),
-            secTitle('Alacak yaşlandırma'),
-            agingCard(),
-            secTitle('En çok borçlu 5 müşteri'),
-            if (borclu.isEmpty) const Box(child: Text('Borçlu müşteri yok 🎉')),
+            secTitle('Alacak yaşlandırma · $donem'),
+            agingCard(S.agingOf(js)),
+            secTitle('En çok borçlu 5 müşteri · $donem'),
+            if (borclu.isEmpty) const Box(child: Text('Bu dönemde borçlu müşteri yok 🎉')),
             for (final s in borclu)
               Box(
                 pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -3095,7 +3605,7 @@ class OzetTab extends StatelessWidget {
                   Text(tl(S.topTutar(S.top5[i])), style: const TextStyle(fontWeight: FontWeight.w700)),
                 ]),
               ),
-            secTitle('Makina analizi'),
+            secTitle('Makina analizi · $donem'),
             Box(
               pad: EdgeInsets.zero,
               child: SingleChildScrollView(
@@ -3205,7 +3715,7 @@ class OzetTab extends StatelessWidget {
 
 // ============================ FOTOĞRAF / WHATSAPP ============================
 Future<String?> pickPhoto(BuildContext c, String key) async {
-  final desk = Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+  final desk = isDesktop || kWebPlatform;
   final src = desk ? ImageSource.gallery : await showModalBottomSheet<ImageSource>(
       context: c,
       builder: (x) => SafeArea(
@@ -3218,11 +3728,7 @@ Future<String?> pickPhoto(BuildContext c, String key) async {
   try {
     final img = await ImagePicker().pickImage(source: src, maxWidth: 1400, imageQuality: 85);
     if (img == null) return null;
-    final d = Directory('$docsDir/fotolar');
-    if (!await d.exists()) await d.create(recursive: true);
-    final dest = '${d.path}/${key.replaceAll(RegExp(r'[^a-z0-9]'), '')}_${DateTime.now().millisecondsSinceEpoch}.jpg';
-    await File(img.path).copy(dest);
-    return dest;
+    return await storePickedPhoto(img, key);
   } catch (e) {
     if (c.mounted) msg(c, 'Fotoğraf alınamadı: $e');
     return null;
@@ -3236,17 +3742,17 @@ class MAvatar extends StatelessWidget {
   Widget build(BuildContext context) {
     final col = mColor(name);
     final p = S.foto[norm(name)];
-    if (p != null && File(fp(p)).existsSync()) {
-      return Container(padding: const EdgeInsets.all(2), decoration: BoxDecoration(shape: BoxShape.circle, color: col), child: CircleAvatar(radius: 20, backgroundImage: FileImage(File(fp(p)))));
+    if (photoExists(p)) {
+      return Container(padding: const EdgeInsets.all(2), decoration: BoxDecoration(shape: BoxShape.circle, color: col), child: CircleAvatar(radius: 20, backgroundImage: photoProvider(p)));
     }
-    return CircleAvatar(radius: 22, backgroundColor: col.withAlpha(45), child: Icon(Icons.precision_manufacturing, color: col, size: 22));
+    return CircleAvatar(radius: 22, backgroundColor: col.withAlpha(45), child: Icon(machineIcon(name), color: col, size: 22));
   }
 }
 
 Widget machinePhoto(BuildContext c, String name) {
   final k = norm(name);
   final p = S.foto[k];
-  final has = p != null && File(fp(p)).existsSync();
+  final has = photoExists(p);
   return GestureDetector(
     onTap: () => showModalBottomSheet(
         context: c,
@@ -3281,7 +3787,7 @@ Widget machinePhoto(BuildContext c, String name) {
       decoration: BoxDecoration(color: cardC(c), borderRadius: BorderRadius.circular(16), border: Border.all(color: lineC(c))),
       child: has
           ? Stack(fit: StackFit.expand, children: [
-              Image.file(File(fp(p)), fit: BoxFit.cover),
+              photoImage(p, fit: BoxFit.cover),
               const Positioned(right: 8, bottom: 8, child: CircleAvatar(backgroundColor: Colors.black54, child: Icon(Icons.edit, color: Colors.white))),
             ])
           : const Center(
@@ -3385,7 +3891,7 @@ class _AyarState extends State<AyarPage> {
 
   @override
   Widget build(BuildContext context) {
-    final custom = logo != null && File(fp(logo)).existsSync();
+    final custom = photoExists(logo);
     return Scaffold(
       appBar: AppBar(title: const Text('Ayarlar')),
       body: ListView(padding: const EdgeInsets.all(16), children: [
@@ -3406,7 +3912,7 @@ class _AyarState extends State<AyarPage> {
             clipBehavior: Clip.antiAlias,
             decoration: BoxDecoration(color: Colors.black, borderRadius: BorderRadius.circular(16), border: Border.all(color: line)),
             child: custom
-                ? Padding(padding: const EdgeInsets.all(8), child: Image.file(File(fp(logo)), fit: BoxFit.contain))
+                ? Padding(padding: const EdgeInsets.all(8), child: photoImage(logo, fit: BoxFit.contain))
                 : (noLogo
                     ? const Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.add_photo_alternate_outlined, size: 40, color: Colors.white54), SizedBox(height: 6), Text('Logo ekle', style: TextStyle(color: Colors.white54))]))
                     : Padding(padding: const EdgeInsets.all(8), child: Image.asset('assets/logo.png', fit: BoxFit.contain))),
@@ -3435,7 +3941,7 @@ class _AyarState extends State<AyarPage> {
                   setState(() {});
                 }),
         ]),
-        if (Platform.isWindows || Platform.isMacOS || Platform.isLinux) ...[
+        if (isDesktop) ...[
           const SizedBox(height: 8),
           const Text('Pencere düzeni (bilgisayar)', style: TextStyle(fontWeight: FontWeight.w700)),
           Wrap(spacing: 8, children: [
@@ -3483,6 +3989,17 @@ class _AyarState extends State<AyarPage> {
         ),
         const SizedBox(height: 8),
         TextField(controller: pin, keyboardType: TextInputType.number, obscureText: true, maxLength: 6, decoration: const InputDecoration(labelText: 'Uygulama kilidi PIN (4-6 rakam, boş = kilit yok)', helperText: 'PIN kayıt edilince bir kurtarma kodu verilir', border: OutlineInputBorder())),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Işık efektleri'),
+          subtitle: const Text('Ekranın iki yanında hareketli parlak ışık ve Özet ekranındaki ışıklı çerçeve. Pil tasarrufu için kapatılabilir.', style: TextStyle(fontSize: 12)),
+          value: S.ayar['isik'] != '0',
+          onChanged: (v) {
+            S.ayar['isik'] = v ? '1' : '0';
+            S.commit();
+            setState(() {});
+          },
+        ),
         SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Logoyu PDF arka planına silik (filigran) koy'), value: filigran, onChanged: (v) => setState(() => filigran = v)),
         const SizedBox(height: 8),
         FilledButton(
@@ -3863,8 +4380,8 @@ Future<LogoPack?> loadLogo() async {
   try {
     Uint8List? b;
     final p = S.ayar['logo'];
-    if (p != null && p.isNotEmpty && File(fp(p)).existsSync()) {
-      b = await File(fp(p)).readAsBytes();
+    if (p != null && p.isNotEmpty && photoExists(p)) {
+      b = await photoBytes(p);
     } else if (S.ayar['logo_yok'] != '1') {
       final d = await rootBundle.load('assets/logo.png');
       b = d.buffer.asUint8List(d.offsetInBytes, d.lengthInBytes);
@@ -3943,8 +4460,8 @@ Widget alacakBanner() {
           ));
 }
 
-Widget agingCard() {
-  final a = S.aging;
+Widget agingCard([List<double>? data]) {
+  final a = data ?? S.aging;
   final tot = a.fold<double>(0.0, (x, y) => x + y);
   const labels = ['0–30 gün', '31–90 gün', '91–180 gün', '180+ gün'];
   const cols = [green, blue, orange, red];
@@ -3980,7 +4497,7 @@ void fotoGoster(BuildContext c, R f) => showDialog(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             Flexible(
               child: InteractiveViewer(
-                child: Image.file(File(fp(f['yol'])), fit: BoxFit.contain, errorBuilder: (_, __, ___) => const Padding(padding: EdgeInsets.all(40), child: Icon(Icons.broken_image, color: Colors.white54, size: 48))),
+                child: photoImage(f['yol'], fit: BoxFit.contain, errorBuilder: (_, __, ___) => const Padding(padding: EdgeInsets.all(40), child: Icon(Icons.broken_image, color: Colors.white54, size: 48))),
               ),
             ),
             Padding(
@@ -3991,7 +4508,7 @@ void fotoGoster(BuildContext c, R f) => showDialog(
                     icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
                     onPressed: () {
                       try {
-                        File(fp(f['yol'])).deleteSync();
+                        deletePhoto(f['yol']);
                       } catch (_) {}
                       S.isFoto.remove(f);
                       S.commit();
@@ -4037,7 +4554,7 @@ Widget fotoBolum(BuildContext c, String jobId, String asama, String baslik, Icon
                   clipBehavior: Clip.antiAlias,
                   decoration: BoxDecoration(borderRadius: BorderRadius.circular(12), color: line),
                   child: Stack(fit: StackFit.expand, children: [
-                    Image.file(File(fp(f['yol'])), fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: grey)),
+                    photoImage(f['yol'], fit: BoxFit.cover, errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: grey)),
                     Positioned(
                       left: 0,
                       right: 0,
@@ -4066,7 +4583,7 @@ Widget profitBox(JobProfit? p) {
     child: Column(children: [
       row('İş tutarı', p.gelir),
       row('Yakıt payı', p.yakit, minus: true),
-      row('Bakım payı', p.bakim, minus: true),
+      row('Bakım / makina gideri payı', p.bakim, minus: true),
       row('Genel gider payı', p.genel, minus: true),
       const Divider(),
       row('NET KAZANÇ', p.net, bold: true, col: signC(p.net)),
@@ -4141,6 +4658,124 @@ class _Agg {
   }
 }
 
+// Karlılık analizine hangi gider kalemlerinin gireceğini seçtiren ekran
+Future<void> karKalemSec(BuildContext c) async {
+  final tot = <String, double>{}, cnt = <String, int>{}, nm = <String, String>{};
+  for (final r in S.giderler) {
+    if (yakitOde(r)) continue; // yakıt ödemeleri zaten mazot kayıtlarından hesaplanıyor
+    if ((r['kmak'] ?? '').trim().isNotEmpty) continue; // makinaya atananlar doğrudan o makinadan düşer
+    final k = norm(r['kalem'] ?? '');
+    final raw = (r['kalem'] ?? '').trim();
+    tot[k] = (tot[k] ?? 0) + toD(r['tutar']);
+    cnt[k] = (cnt[k] ?? 0) + 1;
+    nm.putIfAbsent(k, () => raw.isEmpty ? '(Adsız kalem)' : raw);
+  }
+  final keys = tot.keys.toList()..sort((a, b) => tot[b]!.compareTo(tot[a]!));
+  final sel = <String>{...(S.karDahil ?? keys.toSet())};
+  var filt = '';
+  await showModalBottomSheet(
+    context: c,
+    isScrollControlled: true,
+    builder: (x) => StatefulBuilder(builder: (x, set) {
+      final q = norm(filt);
+      final shown = keys.where((k) => q.isEmpty || k.contains(q)).toList();
+      final inc = keys.where(sel.contains).fold<double>(0.0, (a, k) => a + tot[k]!);
+      return SafeArea(
+        child: SizedBox(
+          height: MediaQuery.of(x).size.height * .88,
+          child: Column(children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 14, 8, 0),
+              child: Row(children: [
+                const Expanded(child: Text('Karlılığa dahil edilecek giderler', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16))),
+                IconButton(onPressed: () => Navigator.pop(x), icon: const Icon(Icons.close)),
+              ]),
+            ),
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: Text('İşaretli kalemler, işlerin tutarına göre paylaştırılıp kârdan düşülür. İşaretsiz kalemler karlılık hesabına girmez (Gider sekmesi ve Özet etkilenmez).', style: TextStyle(fontSize: 12, color: grey)),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+              child: TextField(
+                onChanged: (v) => set(() => filt = v),
+                decoration: InputDecoration(prefixIcon: const Icon(Icons.search), hintText: 'Kalem ara', isDense: true, border: OutlineInputBorder(borderRadius: BorderRadius.circular(12))),
+              ),
+            ),
+            if (S.gKatList.isNotEmpty)
+              SizedBox(
+                height: 42,
+                child: ListView(scrollDirection: Axis.horizontal, padding: const EdgeInsets.symmetric(horizontal: 12), children: [
+                  for (final cat in S.gKatList)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ActionChip(
+                        label: Text(cat),
+                        onPressed: () {
+                          final ks = keys.where((k) => S.gKat[k] == cat).toList();
+                          if (ks.isEmpty) return;
+                          set(() {
+                            if (ks.every(sel.contains)) {
+                              sel.removeAll(ks);
+                            } else {
+                              sel.addAll(ks);
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                ]),
+              ),
+            Row(children: [
+              const SizedBox(width: 8),
+              TextButton(onPressed: () => set(() => sel.addAll(keys)), child: const Text('Tümünü seç')),
+              TextButton(onPressed: () => set(sel.clear), child: const Text('Hiçbirini seçme')),
+              const Spacer(),
+              Text('${sel.where(keys.contains).length}/${keys.length}', style: const TextStyle(color: grey)),
+              const SizedBox(width: 16),
+            ]),
+            const Divider(height: 1),
+            Expanded(
+              child: ListView(children: [
+                for (final k in shown)
+                  CheckboxListTile(
+                    dense: true,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    value: sel.contains(k),
+                    onChanged: (v) => set(() => v == true ? sel.add(k) : sel.remove(k)),
+                    title: Text(nm[k]!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text('${cnt[k]} kayıt${(S.gKat[k] ?? '').isEmpty ? '' : ' · ${S.gKat[k]}'}', style: const TextStyle(fontSize: 11.5)),
+                    secondary: Text(tl(tot[k]!), style: const TextStyle(fontWeight: FontWeight.w700)),
+                  ),
+              ]),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  style: FilledButton.styleFrom(backgroundColor: amber, foregroundColor: Colors.white, minimumSize: const Size(0, 48)),
+                  onPressed: () {
+                    final chosen = keys.where(sel.contains).toList();
+                    if (chosen.length == keys.length) {
+                      S.ayar.remove('kar_dahil');
+                    } else {
+                      S.ayar['kar_dahil'] = jsonEncode(chosen);
+                    }
+                    S.commit();
+                    Navigator.pop(x);
+                  },
+                  child: Text('Uygula · dahil edilen ${tl(inc)}'),
+                ),
+              ),
+            ),
+          ]),
+        ),
+      );
+    }),
+  );
+}
+
 class KarlilikPage extends StatefulWidget {
   const KarlilikPage({super.key});
   @override
@@ -4179,7 +4814,7 @@ class _KarState extends State<KarlilikPage> {
                 const SizedBox(height: 6),
                 Wrap(spacing: 8, children: [Pill('Marj %${tot.marj.toStringAsFixed(1)}', signC(tot.net) == Colors.black87 ? grey : signC(tot.net)), Pill('${jobs.length} iş', blue), if (zarar > 0) Pill('$zarar iş zararda', red)]),
                 const Divider(height: 22),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [two(tl(tot.gelir), 'İş tutarı'), two(tl(tot.yakit), '– Yakıt'), two(tl(tot.bakim), '– Bakım'), two(tl(tot.genel), '– Genel gider')]),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [two(tl(tot.gelir), 'İş tutarı'), two(tl(tot.yakit), '– Yakıt'), two(tl(tot.bakim), '– Bakım/makina'), two(tl(tot.genel), '– Genel gider')]),
               ]),
             ),
             SwitchListTile(
@@ -4192,6 +4827,53 @@ class _KarState extends State<KarlilikPage> {
                 S.commit();
               },
             ),
+            Builder(builder: (cc) {
+              final atanan = S.giderler.where((r) => !yakitOde(r) && (r['kmak'] ?? '').trim().isNotEmpty).toList();
+              if (atanan.isEmpty) return const SizedBox();
+              final byMak = <String, double>{};
+              for (final r in atanan) {
+                final k = (r['kmak'] ?? '').trim();
+                byMak[k] = (byMak[k] ?? 0) + toD(r['tutar']);
+              }
+              return Box(
+                color: goldBg,
+                pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                bottom: 8,
+                child: Row(children: [
+                  const Icon(Icons.precision_manufacturing, color: amber),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text('Makinaya atanan giderler: ${tl(sum(atanan, (r) => toD(r['tutar'])))}', style: const TextStyle(fontWeight: FontWeight.w700)),
+                      Text([for (final e in byMak.entries) '${e.key} ${tl(e.value)}'].join(' · '), style: const TextStyle(fontSize: 12, color: grey)),
+                      const Text('Bu tutarlar, o makinanın aynı aydaki işlerine paylaştırılır. Makinanın o ay işi yoksa hesaba girmez.', style: TextStyle(fontSize: 11, color: grey)),
+                    ]),
+                  ),
+                ]),
+              );
+            }),
+            Builder(builder: (cc) {
+              final dh = S.karDahil;
+              final acik = S.ayar['genel_gider'] != '0';
+              final disarda = dh == null ? 0.0 : sum(S.giderler.where((r) => !yakitOde(r) && (r['kmak'] ?? '').trim().isEmpty && !dh.contains(norm(r['kalem'] ?? ''))), (r) => toD(r['tutar']));
+              final adet = dh == null ? 0 : S.giderler.where((r) => !yakitOde(r) && (r['kmak'] ?? '').trim().isEmpty).map((r) => norm(r['kalem'] ?? '')).toSet().where(dh.contains).length;
+              return Box(
+                pad: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                bottom: 8,
+                onTap: acik ? () => karKalemSec(cc) : null,
+                child: Row(children: [
+                  const Icon(Icons.tune, color: amber),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Text('Hangi gider kalemleri dahil?', style: TextStyle(fontWeight: FontWeight.w700)),
+                      Text(!acik ? 'Önce "Genel giderleri iş payına kat" anahtarını açın' : (dh == null ? 'Tüm gider kalemleri dahil' : '$adet kalem seçili · hesaba katılmayan ${tl(disarda)}'), style: const TextStyle(fontSize: 12, color: grey)),
+                    ]),
+                  ),
+                  if (acik) const Icon(Icons.chevron_right, color: grey),
+                ]),
+              );
+            }),
             Wrap(spacing: 8, children: [
               for (final e in const [['İşler', 0], ['Müşteriler', 1], ['Makinalar', 2]]) ChoiceChip(label: Text(e[0] as String), selected: seg == e[1], onSelected: (_) => setState(() => seg = e[1] as int)),
             ]),
@@ -4221,7 +4903,7 @@ class _KarState extends State<KarlilikPage> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(t, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
               Text(sub, style: const TextStyle(fontSize: 12, color: grey)),
-              Text('Tutar ${tl(p.gelir)} · yakıt ${tl(p.yakit)} · bakım ${tl(p.bakim)} · genel ${tl(p.genel)}', style: const TextStyle(fontSize: 11, color: grey)),
+              Text('Tutar ${tl(p.gelir)} · yakıt ${tl(p.yakit)} · bakım/makina ${tl(p.bakim)} · genel ${tl(p.genel)}', style: const TextStyle(fontSize: 11, color: grey)),
             ]),
           ),
           two(tl(p.net), '%${p.marj.toStringAsFixed(0)}', ac: signC(p.net), bc: signC(p.net)),
@@ -4239,7 +4921,7 @@ class _KarState extends State<KarlilikPage> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
               Text('${a.n} iş · tutar ${tl(a.gelir)}', style: const TextStyle(fontSize: 12, color: grey)),
-              Text('yakıt ${tl(a.yakit)} · bakım ${tl(a.bakim)} · genel ${tl(a.genel)}', style: const TextStyle(fontSize: 11, color: grey)),
+              Text('yakıt ${tl(a.yakit)} · bakım/makina ${tl(a.bakim)} · genel ${tl(a.genel)}', style: const TextStyle(fontSize: 11, color: grey)),
             ]),
           ),
           two(tl(a.net), '%${a.marj.toStringAsFixed(0)}', ac: signC(a.net), bc: signC(a.net)),
@@ -5313,7 +5995,7 @@ Map<String, Uint8List> _xUnzip(Uint8List b) {
     final ln = bd.getUint16(lho + 26, Endian.little), le = bd.getUint16(lho + 28, Endian.little);
     final start = lho + 30 + ln + le;
     final data = Uint8List.sublistView(b, start, start + csize);
-    out[name] = method == 0 ? Uint8List.fromList(data) : Uint8List.fromList(ZLibCodec(raw: true).decode(data));
+    out[name] = method == 0 ? Uint8List.fromList(data) : inflateRaw(data);
   }
   return out;
 }
