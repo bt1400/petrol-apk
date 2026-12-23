@@ -1,4 +1,11 @@
-import 'dart:convert';
+import 'package:flutter/foundation.dart';
+
+// Platform kontrolü için yardımcı fonksiyon
+bool get isDesktop =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+     defaultTargetPlatform == TargetPlatform.macOS ||
+     defaultTargetPlatform == TargetPlatform.linux);import 'dart:convert';
 import 'dart:async' show Timer;
 import 'dart:math' show Random;
 import 'dart:typed_data';
@@ -3715,7 +3722,7 @@ class OzetTab extends StatelessWidget {
 
 // ============================ FOTOĞRAF / WHATSAPP ============================
 Future<String?> pickPhoto(BuildContext c, String key) async {
-  final desk = isDesktop || kWebPlatform;
+  final desk = isDesktop || kIsWeb;
   final src = desk ? ImageSource.gallery : await showModalBottomSheet<ImageSource>(
       context: c,
       builder: (x) => SafeArea(
