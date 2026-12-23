@@ -12,6 +12,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'native.dart';
 import 'platform.dart';
+import 'ekler.dart';
 
 typedef R = Map<String, String>;
 
@@ -2524,8 +2525,8 @@ class IslerTab extends StatelessWidget {
   Widget build(BuildContext context) => GroupView(cfg);
 }
 
-Widget musteriCard(BuildContext c, String name, {String? sub}) {
-  final s = S.cust[norm(name)] ?? CStat(name);
+Widget musteriCard(BuildContext c, String name, {String? sub, CStat? stat}) {
+  final s = stat ?? S.cust[norm(name)] ?? CStat(name);
   final rk = S.rank(name);
   final d = s.durum;
   return Box(
@@ -2817,7 +2818,8 @@ class _MusteriState extends State<MusteriTab> {
   Widget build(BuildContext context) => ListenableBuilder(
       listenable: Listenable.merge([S, ayF]),
       builder: (c, _) {
-        final every = S.cust.values.toList();
+        final donem = donemCust(ayF.yil, ayF.value);
+        final every = donem.values.toList();
         final all = every.where((s) => cat == null || (S.mCat(s.name).isEmpty ? '__none' : S.mCat(s.name)) == cat).toList();
         int cnt(String d) => d == 'hepsi' ? all.length : all.where((s) => s.durum == d).length;
         final k = norm(q);
@@ -2828,7 +2830,7 @@ class _MusteriState extends State<MusteriTab> {
         final noCat = every.where((s) => S.mCat(s.name).isEmpty).toList();
         final realCat = cat != null && cat != '__none';
         return Scaffold(
-          appBar: AppBar(title: const Text('Müşteriler'), actions: [
+          appBar: AppBar(title: const Text('Müşteriler'), bottom: const PreferredSize(preferredSize: Size.fromHeight(52), child: Padding(padding: EdgeInsets.only(bottom: 4), child: AyDrop())), actions: [
             IconButton(icon: const Icon(Icons.category_outlined), tooltip: 'Kategorileri yönet', onPressed: () => push(c, const KatPage(false))),
             IconButton(icon: const Icon(Icons.campaign_outlined), tooltip: 'Tahsilat listesi (WhatsApp)', onPressed: () => push(c, const TahsilatPage())),
           ]),
@@ -2896,7 +2898,7 @@ class _MusteriState extends State<MusteriTab> {
             Expanded(
               child: l.isEmpty
                   ? Center(child: Text(S.musteriler.isEmpty ? 'Henüz müşteri yok. Sağ alttaki düğmeyle ekleyin.' : 'Bu grupta müşteri yok'))
-                  : ListView.builder(padding: const EdgeInsets.fromLTRB(12, 4, 12, 90), itemCount: l.length, itemBuilder: (c, i) => musteriCard(c, l[i].name)),
+                  : ListView.builder(padding: const EdgeInsets.fromLTRB(12, 4, 12, 90), itemCount: l.length, itemBuilder: (c, i) => musteriCard(c, l[i].name, stat: l[i])),
             ),
           ]),
           floatingActionButton: FloatingActionButton(
@@ -2978,6 +2980,7 @@ class MusteriDetay extends StatelessWidget {
               Expanded(child: StatCard('Kalan', tl(s.kalan), color: s.kalan > 0.5 ? red : green, icon: Icons.hourglass_bottom)),
             ]),
             const SizedBox(height: 10),
+            yillikOzet(name),
             if (s.kalan > 0.5 && s.oldest != null) Align(alignment: Alignment.centerLeft, child: agePill(s)),
             const SizedBox(height: 4),
             Box(
@@ -3378,7 +3381,7 @@ class OzetTab extends StatelessWidget {
         final gider = sum(S.byMonth(S.giderler, m), (r) => toD(r['tutar']));
         final yakitOdT = sum(S.byMonth(S.giderler, m).where(yakitOde), (r) => toD(r['tutar']));
         final yakitL = sum(S.byMonth(S.mazot, m).where((r) => r['tur'] != 'giren'), (r) => toD(r['litre']));
-        final ortFiyat = ayF.yil == 0 ? S.avgPrice : S.avgPriceYear(ayF.yil);
+        final double? ortFiyat = ayF.yil == 0 ? S.avgPrice : yilFiyati(ayF.yil);
         final kdvT = sum(js, kdvTutar);
         final net = borcT - kdvT - gider, kasa = alinan - gider;
         final ms = S.makinaStat(m).where((s) => s.active).toList();
@@ -3502,7 +3505,7 @@ class OzetTab extends StatelessWidget {
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Row(children: [Icon(Icons.local_gas_station, size: 18, color: orange), SizedBox(width: 6), Text('Mazot', style: TextStyle(fontWeight: FontWeight.w700))]),
                 const SizedBox(height: 8),
-                Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [two(tl(yakitOdT), 'Petrol/mazot ödemesi'), two('${f2(yakitL)} L', 'Alınan mazot'), two(tl(ortFiyat), 'Ort. litre fiyatı', ac: orange)]),
+                Row(mainAxisAlignment: MainAxisAlignment.spaceAround, children: [two(tl(yakitOdT), 'Petrol/mazot ödemesi'), two('${f2(yakitL)} L', 'Alınan mazot'), two(ortFiyat == null ? 'Veri yok' : tl(ortFiyat), ayF.yil == 0 ? 'Ort. litre' : '${ayF.yil} ort. litre', ac: orange)]),
                 const SizedBox(height: 6),
                 const Text('Ortalama litre fiyatı = o yılın petrol/mazot ödemeleri ÷ alınan litre. Giderde kalem adında "petrol" veya "mazot" geçen ödemeler esas alınır; makinaların mazot maliyeti bu fiyatla hesaplanır.', style: TextStyle(fontSize: 11.5, color: grey)),
               ]),
